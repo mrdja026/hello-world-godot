@@ -1,98 +1,81 @@
 ---
 
-## 1. Scene Setup
+## CanvasModulate + Light2D Fog-of-War (Godot 4)
 
-Create a new scene `Main.tscn`:
+This project now uses Godot’s built-in lighting stack instead of a custom shader overlay. The idea is simple:
+
+1. **Darken the entire world** with a `CanvasModulate`.
+2. **Add a `Light2D` on the player** with a radial gradient texture so they “reveal” the area they stand in.
+
+This avoids manual uniform updates, plays nicely with cameras, and scales if you add more light sources (companions, torches, etc.).
+
+---
+
+### 1. Scene Layout (`Main.tscn`)
 
 ```
 Main (Node2D)
- ├── Player (Sprite2D)  <-- a placeholder sprite (circle, square, etc.)
- └── Fog   (ColorRect)  <-- covers the screen, shader applied
+ ├── World (Node2D)
+ │    ├── GrassShader (ColorRect)   <-- wind shader for grass
+ │    └── GridOverlay (Node2D)      <-- debug grid
+ ├── CanvasModulate (CanvasModulate) <-- NEW: darkens the whole viewport
+ └── UI (CanvasLayer)
+      └── Root (Control)
+           └── ResetButton (Button)
 ```
 
-- Set **Fog → ColorRect → Layout → Full Rect** so it covers the viewport.
-- Attach the shader (below) to the Fog.
-- Attach the `Player.gd` script to the Player.
-- Attach the `Main.gd` script to the root to update the shader.
+- `CanvasModulate.color` is set to `Color(0.02, 0.02, 0.02, 1)`. Raise the values if you want less contrast outside the vision radius.
+- Keep UI nodes under `UI/Root`; they receive the modulation too, so raise the light’s radius if the button feels too dim.
 
 ---
 
-## 2. Player Movement Script (`Player.gd`)
+### 2. Player Scene (`Player.tscn`)
+
+```
+Player (Node2D)
+ ├── AnimatedSprite2D
+ ├── Camera2D
+ └── VisionLight (Light2D) <-- NEW
+```
+
+- `VisionLight.texture` is a radial `GradientTexture2D` (white center fading to transparent).
+- `VisionLight.texture_scale` determines how far the player sees. The script keeps it in sync with the grid cell size (64 px → ~2.5 cells radius).
+- `Light2D.blend_mode` is set to `ADD` so it lifts the darkness applied by `CanvasModulate`.
+
+---
+
+### 3. Player Script Snippets (`Player.gd`)
+
+Key additions:
 
 ```gdscript
-extends Sprite2D
+@onready var vision_light: Light2D = $VisionLight
 
-@export var speed: float = 200.0
+func _ready() -> void:
+    …
+    _ensure_vision_light()
 
-func _process(delta: float) -> void:
-    var dir = Vector2.ZERO
-    if Input.is_action_pressed("ui_right"):
-        dir.x += 1
-    if Input.is_action_pressed("ui_left"):
-        dir.x -= 1
-    if Input.is_action_pressed("ui_down"):
-        dir.y += 1
-    if Input.is_action_pressed("ui_up"):
-        dir.y -= 1
+func set_grid_position(cell: Vector2i, new_cell_size: int, travel_type: String = TRAVEL_STEP) -> void:
+    …
+    _update_light_radius()
 
-    if dir != Vector2.ZERO:
-        dir = dir.normalized()
-    position += dir * speed * delta
+func _ensure_vision_light() -> void:
+    # Builds a radial gradient texture if none is assigned.
+    …
+
+func _update_light_radius() -> void:
+    var light_scale := max(float(cell_size) / 64.0 * 2.5, 0.5)
+    vision_light.texture_scale = light_scale
 ```
 
-👉 Make sure you have `ui_up`, `ui_down`, `ui_left`, `ui_right` set up in **Project Settings → Input Map**.
+You can tweak `vision_light.energy` and the multiplier in `_update_light_radius()` to control brightness and radius. If you add companions or torches, give them their own `Light2D` nodes and the CanvasModulate will honor them automatically.
 
 ---
 
-## 3. Shader for Fog (`fog_shader.shader`)
+### 4. Tips & Extensions
 
-```glsl
-shader_type canvas_item;
-
-uniform vec2 player_pos;
-uniform float radius : hint_range(50.0, 500.0) = 200.0;
-uniform float softness : hint_range(0.1, 1.0) = 0.5;
-
-void fragment() {
-    // Convert to screen position
-    vec2 screen_uv = FRAGCOORD.xy;
-    float dist = distance(screen_uv, player_pos);
-
-    // Smooth falloff
-    float factor = smoothstep(radius, radius * (1.0 + softness), dist);
-
-    // Fog color (black with alpha fade)
-    COLOR = vec4(0.0, 0.0, 0.0, factor);
-}
-```
-
-- `radius` = how far the player can see (bright circle).
-- `softness` = how soft the transition is (bigger → smoother edge).
-
----
-
-## 4. Main Script (`Main.gd`)
-
-```gdscript
-extends Node2D
-
-@onready var player = $Player
-@onready var fog = $Fog
-
-func _process(delta: float) -> void:
-    var mat = fog.material
-    if mat and mat is ShaderMaterial:
-        var shader = mat as ShaderMaterial
-        shader.set_shader_parameter("player_pos", player.global_position)
-```
-
----
-
-✅ When you run the scene:
-
-- The player moves around with arrow keys.
-- A bright circle follows them.
-- Darkness increases smoothly with distance (Euclidean falloff).
-- You can tweak `radius` and `softness` in the inspector.
+- **Fog layers**: For multi-level brightness (e.g. 3×3 fully visible, 5×5 partially visible), add a second `Light2D` with a larger, dimmer gradient.
+- **Static discoveries**: Combine this dynamic light with a `TileMap` mask if you want cells to stay revealed once visited.
+- **Performance**: CanvasModulate + Light2D are cheap, handle camera transforms, and require no per-frame uniform updates.
 
 ---

@@ -15,12 +15,14 @@ var last_direction := Vector2i.RIGHT
 @export var avatar_frames_dir := "res://assets/sprites"
 var move_tween: Tween
 @onready var sprite: AnimatedSprite2D = $AnimatedSprite2D
+@onready var vision_light: Light2D = $VisionLight
 var base_sprite_scale := Vector2.ONE
 var avatar_frame_size := Vector2.ZERO
 
 func _ready() -> void:
     set_process(true)
     _setup_avatar_animation()
+    _ensure_vision_light()
     scale = Vector2.ONE
     modulate = Color.WHITE
 
@@ -45,6 +47,7 @@ func set_grid_position(cell: Vector2i, new_cell_size: int, travel_type: String =
             global_position = target_position
     if sprite:
         sprite.scale = base_sprite_scale
+    _update_light_radius()
     queue_redraw()
 
 func _process(_delta: float) -> void:
@@ -161,4 +164,27 @@ func _update_sprite_scale() -> void:
     var scale_factor: float = float(cell_size) / max_dimension
     base_sprite_scale = Vector2.ONE * scale_factor
     sprite.scale = base_sprite_scale
+
+func _ensure_vision_light() -> void:
+    if not vision_light:
+        return
+    if vision_light.texture == null:
+        var gradient := Gradient.new()
+        gradient.colors = PackedColorArray([Color.WHITE, Color(0, 0, 0, 0)])
+        gradient.offsets = PackedFloat32Array([0.0, 1.0])
+        var gradient_texture := GradientTexture2D.new()
+        gradient_texture.gradient = gradient
+        gradient_texture.width = 512
+        gradient_texture.height = 512
+        gradient_texture.fill = GradientTexture2D.FILL_RADIAL
+        vision_light.texture = gradient_texture
+    vision_light.blend_mode = Light2D.BLEND_MODE_ADD
+    vision_light.energy = 4.0
+    _update_light_radius()
+
+func _update_light_radius() -> void:
+    if not vision_light:
+        return
+    var light_scale: float = max(float(cell_size) / 64.0 * 3.0, 0.5)
+    vision_light.texture_scale = light_scale
 

@@ -19,7 +19,6 @@ const TURTLE_OFFSET := Vector2i(1, -1)
 
 @onready var world_root: Node2D = get_node("World")
 @onready var grass_shader = get_node("World/GrassShader")
-@onready var fog: ColorRect = get_node("Fog")
 @onready var grid_overlay: Node2D = get_node("World/GridOverlay")
 @onready var reset_button: Button = get_node("UI/Root/ResetButton")
 
@@ -40,9 +39,6 @@ func _ready() -> void:
     if grass_shader:
         grass_shader.z_index = -20
         grass_shader.z_as_relative = false
-    if fog:
-        fog.z_index = 100
-        fog.z_as_relative = false
     if grid_overlay:
         grid_overlay.z_index = -10
         grid_overlay.z_as_relative = false
@@ -240,15 +236,6 @@ func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
             for x in range(GRID_SIZE.x):
                 row += _cell_symbol(Vector2i(x, y))
             print(row)
-
-func _process(_delta: float) -> void:
-    if not fog or fog.material == null or player_instance == null:
-        return
-    if fog.material is ShaderMaterial:
-        var shader_material := fog.material as ShaderMaterial
-        var canvas_xform: Transform2D = fog.get_global_transform_with_canvas()
-        var screen_position: Vector2 = canvas_xform.affine_inverse() * player_instance.global_position
-        shader_material.set_shader_parameter("player_pos", screen_position)
 
 func _place_turtle(player_cell_position: Vector2i, instant: bool = false) -> void:
     if not turtle_instance:
