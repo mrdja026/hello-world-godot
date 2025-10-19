@@ -19,6 +19,8 @@ const RockScene := preload("res://scenes/Rock.tscn")
 const TurtleScene := preload("res://scenes/Turtle.tscn")
 const DuelScene := preload("res://scenes/Duel.tscn")
 const TurtleScript := preload("res://scripts/Turtle.gd")
+const WorldEventAdapterClass := preload("res://scripts/util/WorldEventAdapter.gd")
+const WorldEventsClass := preload("res://scripts/events/WorldEvents.gd")
 
 const DEBUG_SYMBOL_EMPTY := "."
 const DEBUG_SYMBOL_PLAYER := "P"
@@ -42,6 +44,7 @@ var current_duel: Node = null
 var pending_duel_cell: Vector2i = Vector2i.ZERO
 var successful_move_count := 0
 var debug_spawn_boost_attempts := 0
+var event_adapter
 
 func _ready() -> void:
     rng.randomize()
@@ -60,8 +63,42 @@ func _ready() -> void:
     if transition_overlay:
         transition_overlay.visible = false
         transition_overlay.modulate = Color(1, 1, 1, 0)
+    event_adapter = WorldEventAdapterClass.new()
+    add_child(event_adapter)
+    if OS.is_debug_build():
+        var bus := get_node_or_null(^"/root/WorldEvents")
+        if bus and bus is WorldEventsClass:
+            bus.enable_debug_logging()
     print("Main ready: generating initial world")
     _generate_world()
+
+func _publish_agent_spawned(agent: Node, cell: Vector2i, kind: String) -> void:
+    if event_adapter:
+        event_adapter.publish_agent_spawned(agent, cell, kind)
+
+func _publish_agent_removed(agent: Node, cell: Vector2i) -> void:
+    if event_adapter:
+        event_adapter.publish_agent_removed(agent, cell)
+
+func _publish_movement_completed(agent: Node, from_cell: Vector2i, to_cell: Vector2i, travel_mode: String) -> void:
+    if event_adapter:
+        event_adapter.publish_movement_completed(agent, from_cell, to_cell, travel_mode)
+
+func _publish_spawn_attempt(kind: String, origin: String, success: bool, cell: Vector2i) -> void:
+    if event_adapter:
+        event_adapter.publish_spawn_attempted(kind, origin, success, cell)
+
+func _publish_encounter_requested(player: Node, turtle: Node, distance: float) -> void:
+    if event_adapter:
+        event_adapter.publish_encounter_requested(player, turtle, distance)
+
+func _publish_encounter_resolved(result: String, turtle_cell: Vector2i) -> void:
+    if event_adapter:
+        event_adapter.publish_encounter_resolved(result, turtle_cell)
+
+func _publish_movement_blocked(agent: Node, at_cell: Vector2i, attempted_dir: Vector2i, reason: String) -> void:
+    if event_adapter:
+        event_adapter.publish_movement_blocked(agent, at_cell, attempted_dir, reason)
 
 func _ensure_input_actions() -> void:
     _ensure_action_key("move_up", Key.KEY_W)
@@ -90,6 +127,9 @@ func _ensure_action_key(action_name: StringName, keycode: Key) -> void:
 func _generate_world() -> void:
     for turtle in turtle_instances:
         if is_instance_valid(turtle):
+            if turtle.has_method("get_grid_position"):
+                var cell: Vector2i = turtle.call("get_grid_position")
+                _publish_agent_removed(turtle, cell)
             turtle.queue_free()
     turtle_instances.clear()
     _clear_world()
@@ -129,6 +169,7 @@ func _place_player(cell: Vector2i) -> void:
     player_cell = cell
     occupancy[cell] = player_instance
     player_instance.set_grid_position(cell, CELL_SIZE, Player.TRAVEL_TELEPORT)
+    _publish_agent_spawned(player_instance, cell, "player")
 
 func _populate_obstacles(packed_scene: PackedScene, count: int) -> void:
     for i in range(count):
@@ -139,6 +180,12 @@ func _populate_obstacles(packed_scene: PackedScene, count: int) -> void:
         if instance.has_method("set_grid_position"):
             instance.call("set_grid_position", cell, CELL_SIZE)
         print("Placed obstacle at:", cell, "from scene:", packed_scene.resource_path)
+        var kind := "obstacle"
+        if instance.get_script() == TreeScript:
+            kind = "tree"
+        elif instance is Rock:
+            kind = "rock"
+        _publish_agent_spawned(instance, cell, kind)
 
 func _random_empty_cell() -> Vector2i:
     while true:
@@ -164,8 +211,10 @@ func _attempt_step(direction: Vector2i) -> void:
         return
     var target := player_cell + direction
     if not _in_bounds(target):
+        _publish_movement_blocked(player_instance, player_cell, direction, "out_of_bounds")
         return
     if occupancy.has(target):
+        _publish_movement_blocked(player_instance, player_cell, direction, "occupied")
         return
     _move_player_to(target, Player.TRAVEL_STEP)
 
@@ -174,18 +223,22 @@ func _attempt_jump(direction: Vector2i) -> void:
         return
     var hurdle := player_cell + direction
     if not _in_bounds(hurdle):
+        _publish_movement_blocked(player_instance, player_cell, direction, "jump_out_of_bounds")
         return
     if not occupancy.has(hurdle):
         _attempt_step(direction)
         return
     var obstacle: Node = occupancy[hurdle]
     if obstacle.get_script() == TreeScript:
+        _publish_movement_blocked(player_instance, player_cell, direction, "tree_block")
         return
     if obstacle is Rock:
         var landing := hurdle + direction
         if not _in_bounds(landing):
+            _publish_movement_blocked(player_instance, player_cell, direction, "landing_out_of_bounds")
             return
         if occupancy.has(landing):
+            _publish_movement_blocked(player_instance, player_cell, direction, "landing_occupied")
             return
         _move_player_to(landing, Player.TRAVEL_JUMP)
 
@@ -283,15 +336,20 @@ func _handle_post_move_spawn(travel_type: String) -> void:
         spawn_chance = TURTLE_DEBUG_BOOST_CHANCE
         using_debug_boost = true
     var should_spawn := rng.randf() <= spawn_chance
+    var chosen_cell := Vector2i(-1, -1)
+    var spawn_success := false
     if not should_spawn:
         if using_debug_boost:
             debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
+        _publish_spawn_attempt("turtle", "player_move", false, chosen_cell)
         return
     var spawn_cell := _find_valid_turtle_spawn_cell()
+    chosen_cell = spawn_cell
     if spawn_cell != Vector2i(-1, -1):
-        _spawn_turtle_at(spawn_cell, false)
+        spawn_success = _spawn_turtle_at(spawn_cell, false)
     if using_debug_boost:
         debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
+    _publish_spawn_attempt("turtle", "player_move", spawn_success, chosen_cell)
 
 func _find_valid_turtle_spawn_cell() -> Vector2i:
     if occupancy.size() >= GRID_SIZE.x * GRID_SIZE.y:
@@ -327,6 +385,7 @@ func _spawn_turtle_at(cell: Vector2i, instant: bool) -> bool:
     world_root.add_child(turtle)
     occupancy[cell] = turtle
     _register_turtle(turtle)
+    _publish_agent_spawned(turtle, cell, "turtle")
     print("Spawned turtle at:", cell)
     return true
 
@@ -364,27 +423,39 @@ func _on_turtle_wander_requested(turtle: Turtle) -> void:
 func _attempt_move_turtle(turtle: Turtle, start_cell: Vector2i, direction: Vector2i) -> bool:
     var target := start_cell + direction
     if not _in_bounds(target):
+        _publish_movement_blocked(turtle, start_cell, direction, "out_of_bounds")
         return false
     if not occupancy.has(target):
         _relocate_turtle(turtle, start_cell, target, false)
+        _publish_movement_completed(turtle, start_cell, target, Player.TRAVEL_STEP)
         return true
     var obstacle: Node = occupancy[target]
     if not is_instance_valid(obstacle):
         occupancy.erase(target)
         _relocate_turtle(turtle, start_cell, target, false)
+        _publish_movement_completed(turtle, start_cell, target, Player.TRAVEL_STEP)
         return true
-    if obstacle == turtle or obstacle == player_instance:
+    if obstacle == turtle:
+        _publish_movement_blocked(turtle, start_cell, direction, "self_collision")
+        return false
+    if obstacle == player_instance:
+        _publish_movement_blocked(turtle, start_cell, direction, "player_block")
         return false
     if obstacle.get_script() == TreeScript:
+        _publish_movement_blocked(turtle, start_cell, direction, "tree_block")
         return false
     if obstacle is Rock:
         var landing := target + direction
         if not _in_bounds(landing):
+            _publish_movement_blocked(turtle, start_cell, direction, "jump_out_of_bounds")
             return false
         if occupancy.has(landing):
+            _publish_movement_blocked(turtle, start_cell, direction, "landing_blocked")
             return false
         _relocate_turtle(turtle, start_cell, landing, true)
+        _publish_movement_completed(turtle, start_cell, landing, Player.TRAVEL_JUMP)
         return true
+    _publish_movement_blocked(turtle, start_cell, direction, "blocked")
     return false
 
 func _relocate_turtle(turtle: Turtle, from_cell: Vector2i, to_cell: Vector2i, jumped: bool) -> void:
@@ -410,6 +481,7 @@ func _check_for_duel() -> void:
             var cell: Vector2i = turtle.call("get_grid_position")
             var distance := player_cell.distance_to(cell)
             if distance <= 2.0:
+                _publish_encounter_requested(player_instance, turtle, distance)
                 _start_duel(turtle)
                 return
 
@@ -422,6 +494,7 @@ func _start_duel(turtle: Node) -> void:
     else:
         pending_duel_cell = player_cell
     occupancy.erase(pending_duel_cell)
+    _publish_agent_removed(turtle, pending_duel_cell)
     turtle_instances.erase(turtle)
     if is_instance_valid(turtle):
         turtle.queue_free()
@@ -447,6 +520,7 @@ func _run_duel_sequence() -> void:
     world_root.visible = true
     if duel_result == "defeat":
         _respawn_turtle_at(pending_duel_cell)
+    _publish_encounter_resolved(duel_result, pending_duel_cell)
     pending_duel_cell = Vector2i.ZERO
     reset_button.disabled = false
     await _fade_overlay(0.0, 0.6)

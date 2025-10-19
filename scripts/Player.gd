@@ -7,6 +7,7 @@ signal movement_finished
 const TRAVEL_TELEPORT := "teleport"
 const TRAVEL_STEP := "step"
 const TRAVEL_JUMP := "jump"
+const WorldEventAdapterClass := preload("res://scripts/util/WorldEventAdapter.gd")
 
 var grid_position: Vector2i = Vector2i.ZERO
 var cell_size := 64
@@ -19,14 +20,20 @@ var move_tween: Tween
 var base_sprite_scale: Vector2 = Vector2.ONE
 var avatar_frame_size: Vector2 = Vector2.ZERO
 var is_traveling := false
+var event_adapter: Node
+var pending_from_cell: Vector2i = Vector2i.ZERO
+var pending_travel_mode: String = TRAVEL_STEP
 
 func _ready() -> void:
     set_process(true)
     _setup_avatar_animation()
     scale = Vector2.ONE
     modulate = Color.WHITE
+    event_adapter = WorldEventAdapterClass.new()
+    add_child(event_adapter)
 
 func set_grid_position(cell: Vector2i, new_cell_size: int, travel_type: String = TRAVEL_STEP) -> void:
+    var previous_cell := grid_position
     grid_position = cell
     cell_size = new_cell_size
     _update_sprite_scale()
@@ -49,9 +56,13 @@ func set_grid_position(cell: Vector2i, new_cell_size: int, travel_type: String =
             scale = Vector2.ONE
             global_position = target_position
             movement_finished.emit()
+            if event_adapter:
+                event_adapter.publish_movement_completed(self, previous_cell, grid_position, travel_mode)
     if sprite:
         sprite.scale = base_sprite_scale
     queue_redraw()
+    pending_from_cell = previous_cell
+    pending_travel_mode = travel_mode
 
 func _process(_delta: float) -> void:
     var direction := _get_just_pressed_direction()
@@ -122,6 +133,8 @@ func _on_move_tween_finished() -> void:
     move_tween = null
     is_traveling = false
     movement_finished.emit()
+    if event_adapter:
+        event_adapter.publish_movement_completed(self, pending_from_cell, grid_position, pending_travel_mode)
 
 func _setup_avatar_animation() -> void:
     if not sprite:
