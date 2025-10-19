@@ -2,32 +2,46 @@ extends Node2D
 
 const GRID_SIZE := Vector2i(64, 64)
 const CELL_SIZE := 64
-const MIN_TREES := 80
-const MIN_ROCKS := 18
+const MIN_TREES := 320
+const MIN_ROCKS := 90
+const MIN_TURTLES := 12
+const TURTLE_SPAWN_STEP_INTERVAL := 3
+const TURTLE_SPAWN_CHANCE := 0.4
+const TURTLE_SPAWN_MIN_DISTANCE := 5.0
+const TURTLE_SPAWN_MAX_ATTEMPTS := 200
+const TURTLE_DEBUG_BOOST_STEPS := 5
+const TURTLE_DEBUG_BOOST_CHANCE := 1.0
 
 const PlayerScene := preload("res://scenes/Player.tscn")
 const TreeScene := preload("res://scenes/Tree.tscn")
 const TreeScript := preload("res://scripts/Tree.gd")
 const RockScene := preload("res://scenes/Rock.tscn")
 const TurtleScene := preload("res://scenes/Turtle.tscn")
+const DuelScene := preload("res://scenes/Duel.tscn")
+const TurtleScript := preload("res://scripts/Turtle.gd")
 
 const DEBUG_SYMBOL_EMPTY := "."
 const DEBUG_SYMBOL_PLAYER := "P"
 const DEBUG_SYMBOL_TREE := "T"
-const DEBUG_SYMBOL_ROCK := "R"
-const TURTLE_OFFSET := Vector2i(1, -1)
+const DEBUG_SYMBOL_ROCK := "H"
+const DEBUG_SYMBOL_TURTLE := "U"
 
 @onready var world_root: Node2D = get_node("World")
 @onready var grass_shader = get_node("World/GrassShader")
-@onready var fog: ColorRect = get_node("Fog")
 @onready var grid_overlay: Node2D = get_node("World/GridOverlay")
 @onready var reset_button: Button = get_node("UI/Root/ResetButton")
+@onready var transition_overlay: ColorRect = get_node("UI/Root/TransitionOverlay")
 
 var occupancy: Dictionary = {}
 var player_instance: Player
 var player_cell := Vector2i.ZERO
 var rng := RandomNumberGenerator.new()
-var turtle_instance: TurtleCompanion
+var turtle_instances: Array = []
+var is_in_duel := false
+var current_duel: Node = null
+var pending_duel_cell: Vector2i = Vector2i.ZERO
+var successful_move_count := 0
+var debug_spawn_boost_attempts := 0
 
 func _ready() -> void:
     rng.randomize()
@@ -40,12 +54,12 @@ func _ready() -> void:
     if grass_shader:
         grass_shader.z_index = -20
         grass_shader.z_as_relative = false
-    if fog:
-        fog.z_index = 100
-        fog.z_as_relative = false
     if grid_overlay:
         grid_overlay.z_index = -10
         grid_overlay.z_as_relative = false
+    if transition_overlay:
+        transition_overlay.visible = false
+        transition_overlay.modulate = Color(1, 1, 1, 0)
     print("Main ready: generating initial world")
     _generate_world()
 
@@ -60,6 +74,7 @@ func _ensure_input_actions() -> void:
     _ensure_action_key("move_right", Key.KEY_RIGHT)
     _ensure_action_key("jump", Key.KEY_SPACE)
     _ensure_action_key("debug_dump", Key.KEY_F3)
+    _ensure_action_key("debug_spawn_boost", Key.KEY_F4)
 
 func _ensure_action_key(action_name: StringName, keycode: Key) -> void:
     if not InputMap.has_action(action_name):
@@ -73,11 +88,14 @@ func _ensure_action_key(action_name: StringName, keycode: Key) -> void:
     InputMap.action_add_event(action_name, event)
 
 func _generate_world() -> void:
-    if turtle_instance:
-        turtle_instance.queue_free()
-        turtle_instance = null
+    for turtle in turtle_instances:
+        if is_instance_valid(turtle):
+            turtle.queue_free()
+    turtle_instances.clear()
     _clear_world()
     occupancy.clear()
+    successful_move_count = 0
+    debug_spawn_boost_attempts = 0
     print("World cleared")
     if grass_shader and grass_shader.has_method("configure"):
         grass_shader.call("configure", GRID_SIZE, CELL_SIZE)
@@ -95,11 +113,9 @@ func _generate_world() -> void:
         _place_player(start_cell)
         print("Player placed at:", start_cell)
         player_instance.request_move.connect(_on_player_request_move)
-    turtle_instance = TurtleScene.instantiate() as TurtleCompanion
-    world_root.add_child(turtle_instance)
-    _place_turtle(player_cell, true)
     _populate_obstacles(TreeScene, MIN_TREES)
     _populate_obstacles(RockScene, MIN_ROCKS)
+    _spawn_turtles(MIN_TURTLES)
     print("World populated: occupancy entries =", occupancy.size())
     _debug_dump_world("after_generate")
 
@@ -139,7 +155,9 @@ func _move_player_to(cell: Vector2i, travel_type: String = Player.TRAVEL_STEP) -
     player_cell = cell
     occupancy[cell] = player_instance
     player_instance.set_grid_position(cell, CELL_SIZE, travel_type)
-    _place_turtle(player_cell)
+    _check_for_duel()
+    if not is_in_duel:
+        _handle_post_move_spawn(travel_type)
 
 func _attempt_step(direction: Vector2i) -> void:
     if direction == Vector2i.ZERO:
@@ -172,6 +190,8 @@ func _attempt_jump(direction: Vector2i) -> void:
         _move_player_to(landing, Player.TRAVEL_JUMP)
 
 func _on_player_request_move(direction: Vector2i, wants_jump: bool) -> void:
+    if is_in_duel:
+        return
     if wants_jump:
         _attempt_jump(direction)
     else:
@@ -185,6 +205,9 @@ func _on_reset_pressed() -> void:
 func _input(event: InputEvent) -> void:
     if event.is_action_pressed("debug_dump"):
         _debug_dump_world("manual_debug_hotkey", true)
+    elif event.is_action_pressed("debug_spawn_boost"):
+        debug_spawn_boost_attempts = TURTLE_DEBUG_BOOST_STEPS
+        print("Debug turtle spawn boost activated for", debug_spawn_boost_attempts, "spawn attempts.")
 
 func _cell_descriptor(cell: Vector2i) -> String:
     if not occupancy.has(cell):
@@ -196,6 +219,8 @@ func _cell_descriptor(cell: Vector2i) -> String:
         return "tree"
     if occupant is Rock:
         return "rock"
+    if occupant.get_script() == TurtleScript:
+        return "turtle"
     return occupant.get_class()
 
 func _cell_symbol(cell: Vector2i) -> String:
@@ -207,6 +232,8 @@ func _cell_symbol(cell: Vector2i) -> String:
             return DEBUG_SYMBOL_TREE
         "rock":
             return DEBUG_SYMBOL_ROCK
+        "turtle":
+            return DEBUG_SYMBOL_TURTLE
         _:
             return DEBUG_SYMBOL_EMPTY
 
@@ -216,6 +243,7 @@ func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
     print("Occupancy entries:", occupancy.size())
     var tree_total := 0
     var rock_total := 0
+    var turtle_total := 0
     for entry in occupancy.values():
         if entry == player_instance:
             continue
@@ -223,7 +251,9 @@ func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
             tree_total += 1
         elif entry is Rock:
             rock_total += 1
-    print("Tree obstacles:", tree_total, "Rock obstacles:", rock_total)
+        elif entry.get_script() == TurtleScript:
+            turtle_total += 1
+    print("Tree obstacles:", tree_total, "Hills:", rock_total, "Turtles:", turtle_total)
     print("Occupied cells detail:")
     var cells := occupancy.keys()
     cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
@@ -234,29 +264,208 @@ func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
     for cell in cells:
         print("  ", cell, "->", _cell_descriptor(cell))
     if include_full_grid:
-        print("Full grid (. empty, P player, T tree, R rock)")
+        print("Full grid (. empty, P player, T tree, H hill, U turtle)")
         for y in range(GRID_SIZE.y):
             var row := ""
             for x in range(GRID_SIZE.x):
                 row += _cell_symbol(Vector2i(x, y))
             print(row)
 
-func _process(_delta: float) -> void:
-    if not fog or fog.material == null or player_instance == null:
+func _handle_post_move_spawn(travel_type: String) -> void:
+    if travel_type == Player.TRAVEL_TELEPORT:
         return
-    if fog.material is ShaderMaterial:
-        var shader_material := fog.material as ShaderMaterial
-        var canvas_xform: Transform2D = fog.get_global_transform_with_canvas()
-        var screen_position: Vector2 = canvas_xform.affine_inverse() * player_instance.global_position
-        shader_material.set_shader_parameter("player_pos", screen_position)
-
-func _place_turtle(player_cell_position: Vector2i, instant: bool = false) -> void:
-    if not turtle_instance:
+    successful_move_count += 1
+    if successful_move_count % TURTLE_SPAWN_STEP_INTERVAL != 0:
         return
-    var target_cell := player_cell_position + TURTLE_OFFSET
-    target_cell.x = clamp(target_cell.x, 0, GRID_SIZE.x - 1)
-    target_cell.y = clamp(target_cell.y, 0, GRID_SIZE.y - 1)
-    turtle_instance.set_grid_position(target_cell, CELL_SIZE, instant)
+    var spawn_chance: float = TURTLE_SPAWN_CHANCE
+    var using_debug_boost := false
+    if debug_spawn_boost_attempts > 0:
+        spawn_chance = TURTLE_DEBUG_BOOST_CHANCE
+        using_debug_boost = true
+    var should_spawn := rng.randf() <= spawn_chance
+    if not should_spawn:
+        if using_debug_boost:
+            debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
+        return
+    var spawn_cell := _find_valid_turtle_spawn_cell()
+    if spawn_cell != Vector2i(-1, -1):
+        _spawn_turtle_at(spawn_cell, false)
+    if using_debug_boost:
+        debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
 
+func _find_valid_turtle_spawn_cell() -> Vector2i:
+    if occupancy.size() >= GRID_SIZE.x * GRID_SIZE.y:
+        return Vector2i(-1, -1)
+    var attempts := 0
+    while attempts < TURTLE_SPAWN_MAX_ATTEMPTS:
+        attempts += 1
+        var cell := _random_empty_cell()
+        if _can_spawn_turtle_at(cell):
+            return cell
+    return Vector2i(-1, -1)
 
+func _can_spawn_turtle_at(cell: Vector2i) -> bool:
+    if player_cell.distance_to(cell) < TURTLE_SPAWN_MIN_DISTANCE:
+        return false
+    for turtle in turtle_instances:
+        if not is_instance_valid(turtle):
+            continue
+        if turtle.has_method("get_grid_position"):
+            var turtle_cell: Vector2i = turtle.call("get_grid_position")
+            if turtle_cell.distance_to(cell) < TURTLE_SPAWN_MIN_DISTANCE:
+                return false
+    return true
+
+func _spawn_turtle_at(cell: Vector2i, instant: bool) -> bool:
+    if not _in_bounds(cell):
+        return false
+    if occupancy.has(cell):
+        return false
+    var turtle := TurtleScene.instantiate()
+    if turtle.has_method("set_grid_position"):
+        turtle.call("set_grid_position", cell, CELL_SIZE, instant)
+    world_root.add_child(turtle)
+    occupancy[cell] = turtle
+    _register_turtle(turtle)
+    print("Spawned turtle at:", cell)
+    return true
+
+func _register_turtle(turtle: Node) -> void:
+    if not (turtle is Turtle):
+        return
+    var turtle_agent: Turtle = turtle
+    if turtle_instances.has(turtle_agent):
+        return
+    turtle_instances.append(turtle_agent)
+    var wander_callable := Callable(self, "_on_turtle_wander_requested").bind(turtle_agent)
+    turtle_agent.wander_requested.connect(wander_callable)
+    turtle_agent.start_wandering()
+
+func _on_turtle_wander_requested(turtle: Turtle) -> void:
+    if not is_instance_valid(turtle):
+        return
+    if turtle not in turtle_instances:
+        return
+    if is_in_duel:
+        return
+    var start_cell := turtle.get_grid_position()
+    if not occupancy.has(start_cell):
+        occupancy[start_cell] = turtle
+    var directions := [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
+    for i in range(directions.size() - 1, 0, -1):
+        var swap_index := rng.randi_range(0, i)
+        var temp: Vector2i = directions[i]
+        directions[i] = directions[swap_index]
+        directions[swap_index] = temp
+    for direction in directions:
+        if _attempt_move_turtle(turtle, start_cell, direction):
+            return
+
+func _attempt_move_turtle(turtle: Turtle, start_cell: Vector2i, direction: Vector2i) -> bool:
+    var target := start_cell + direction
+    if not _in_bounds(target):
+        return false
+    if not occupancy.has(target):
+        _relocate_turtle(turtle, start_cell, target, false)
+        return true
+    var obstacle: Node = occupancy[target]
+    if not is_instance_valid(obstacle):
+        occupancy.erase(target)
+        _relocate_turtle(turtle, start_cell, target, false)
+        return true
+    if obstacle == turtle or obstacle == player_instance:
+        return false
+    if obstacle.get_script() == TreeScript:
+        return false
+    if obstacle is Rock:
+        var landing := target + direction
+        if not _in_bounds(landing):
+            return false
+        if occupancy.has(landing):
+            return false
+        _relocate_turtle(turtle, start_cell, landing, true)
+        return true
+    return false
+
+func _relocate_turtle(turtle: Turtle, from_cell: Vector2i, to_cell: Vector2i, jumped: bool) -> void:
+    occupancy.erase(from_cell)
+    occupancy[to_cell] = turtle
+    turtle.set_grid_position(to_cell, CELL_SIZE, false)
+    _check_for_duel()
+
+func _spawn_turtles(count: int) -> void:
+    for i in range(count):
+        if occupancy.size() >= GRID_SIZE.x * GRID_SIZE.y:
+            return
+        var cell := _random_empty_cell()
+        _spawn_turtle_at(cell, true)
+
+func _check_for_duel() -> void:
+    if is_in_duel:
+        return
+    for turtle in turtle_instances:
+        if not is_instance_valid(turtle):
+            continue
+        if turtle.has_method("get_grid_position"):
+            var cell: Vector2i = turtle.call("get_grid_position")
+            var distance := player_cell.distance_to(cell)
+            if distance <= 2.0:
+                _start_duel(turtle)
+                return
+
+func _start_duel(turtle: Node) -> void:
+    if is_in_duel:
+        return
+    is_in_duel = true
+    if turtle.has_method("get_grid_position"):
+        pending_duel_cell = turtle.call("get_grid_position")
+    else:
+        pending_duel_cell = player_cell
+    occupancy.erase(pending_duel_cell)
+    turtle_instances.erase(turtle)
+    if is_instance_valid(turtle):
+        turtle.queue_free()
+    reset_button.disabled = true
+    call_deferred("_run_duel_sequence")
+
+func _run_duel_sequence() -> void:
+    await _fade_overlay(1.0, 0.6)
+    world_root.visible = false
+    current_duel = DuelScene.instantiate()
+    add_child(current_duel)
+    var duel_result := "victory"
+    if current_duel and current_duel.has_method("start_duel"):
+        await _fade_overlay(0.0, 0.6)
+        duel_result = await current_duel.call("start_duel")
+    else:
+        push_error("Duel scene is missing a start_duel() method.")
+        await _fade_overlay(0.0, 0.2)
+    await _fade_overlay(1.0, 0.6)
+    if is_instance_valid(current_duel):
+        current_duel.queue_free()
+    current_duel = null
+    world_root.visible = true
+    if duel_result == "defeat":
+        _respawn_turtle_at(pending_duel_cell)
+    pending_duel_cell = Vector2i.ZERO
+    reset_button.disabled = false
+    await _fade_overlay(0.0, 0.6)
+    is_in_duel = false
+
+func _fade_overlay(target_alpha: float, duration: float) -> void:
+    if not transition_overlay:
+        return
+    transition_overlay.visible = true
+    var tween := create_tween()
+    tween.tween_property(transition_overlay, "modulate:a", target_alpha, duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+    await tween.finished
+    if is_zero_approx(target_alpha):
+        transition_overlay.visible = false
+
+func _respawn_turtle_at(cell: Vector2i) -> void:
+    if not _in_bounds(cell):
+        return
+    if occupancy.has(cell):
+        return
+    _spawn_turtle_at(cell, true)
 

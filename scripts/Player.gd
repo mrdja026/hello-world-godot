@@ -2,6 +2,7 @@ extends Node2D
 class_name Player
 
 signal request_move(direction: Vector2i, jump: bool)
+signal movement_finished
 
 const TRAVEL_TELEPORT := "teleport"
 const TRAVEL_STEP := "step"
@@ -15,8 +16,9 @@ var last_direction := Vector2i.RIGHT
 @export var avatar_frames_dir := "res://assets/sprites"
 var move_tween: Tween
 @onready var sprite: AnimatedSprite2D = $AnimatedSprite2D
-var base_sprite_scale := Vector2.ONE
-var avatar_frame_size := Vector2.ZERO
+var base_sprite_scale: Vector2 = Vector2.ONE
+var avatar_frame_size: Vector2 = Vector2.ZERO
+var is_traveling := false
 
 func _ready() -> void:
     set_process(true)
@@ -32,30 +34,40 @@ func set_grid_position(cell: Vector2i, new_cell_size: int, travel_type: String =
     if move_tween:
         move_tween.kill()
         move_tween = null
+        is_traveling = false
+    var travel_mode: String = travel_type
     if not is_inside_tree():
-        travel_type = TRAVEL_TELEPORT
-    match travel_type:
+        travel_mode = TRAVEL_TELEPORT
+    match travel_mode:
         TRAVEL_STEP:
             _animate_phase_step(target_position)
         TRAVEL_JUMP:
             _animate_jump(target_position)
         _:
+            is_traveling = false
             modulate = Color.WHITE
             scale = Vector2.ONE
             global_position = target_position
+            movement_finished.emit()
     if sprite:
         sprite.scale = base_sprite_scale
     queue_redraw()
 
 func _process(_delta: float) -> void:
     var direction := _get_just_pressed_direction()
+    var move_emitted := false
     if direction != Vector2i.ZERO:
         last_direction = direction
         request_move.emit(direction, false)
-    if Input.is_action_just_pressed("jump"):
+        move_emitted = true
+    var held_direction := _get_pressed_direction()
+    if held_direction != Vector2i.ZERO and not move_emitted and not is_traveling:
+        last_direction = held_direction
+        request_move.emit(held_direction, false)
+    if Input.is_action_just_pressed("jump") and not is_traveling:
         var jump_dir := direction
         if jump_dir == Vector2i.ZERO:
-            jump_dir = _get_pressed_direction()
+            jump_dir = held_direction
         if jump_dir == Vector2i.ZERO:
             jump_dir = last_direction
         if jump_dir != Vector2i.ZERO:
@@ -88,19 +100,28 @@ func _cell_to_world(cell: Vector2i, size: int) -> Vector2:
     return Vector2(cell.x, cell.y) * float(size) + Vector2(size * 0.5, size * 0.5)
 
 func _animate_phase_step(target_position: Vector2) -> void:
+    is_traveling = true
     modulate = Color(1.0, 1.0, 1.0, 0.2)
     scale = Vector2.ONE
     move_tween = create_tween()
     move_tween.tween_property(self, "global_position", target_position, move_duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
     move_tween.parallel().tween_property(self, "modulate", Color.WHITE, move_duration * 0.9).set_trans(Tween.TRANS_LINEAR)
+    move_tween.finished.connect(_on_move_tween_finished)
 
 func _animate_jump(target_position: Vector2) -> void:
+    is_traveling = true
     modulate = Color.WHITE
     scale = Vector2.ONE
     move_tween = create_tween()
     move_tween.tween_property(self, "global_position", target_position, move_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
     move_tween.parallel().tween_property(self, "scale", Vector2.ONE * jump_scale, move_duration * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
     move_tween.parallel().tween_property(self, "scale", Vector2.ONE, move_duration * 0.5).set_delay(move_duration * 0.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+    move_tween.finished.connect(_on_move_tween_finished)
+
+func _on_move_tween_finished() -> void:
+    move_tween = null
+    is_traveling = false
+    movement_finished.emit()
 
 func _setup_avatar_animation() -> void:
     if not sprite:
