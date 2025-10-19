@@ -1,0 +1,64 @@
+Fight Scene Presentation Plan (2025-10-19)
+=========================================
+
+Context
+-------
+- The fight loop scripts already exist but need cleanup (preload constant typing, indentation, wiring) before further visual work.
+- The overworld ground uses `shaders/tall_grass.gdshader` on a `ColorRect`; we will reuse this material or the planned skew shader instead of introducing a TileMap/TileSet.
+- Fighter visuals should remain `AnimatedSprite2D` so idle cycles play during combat.
+- Background props can be randomized initially; environment sampling hooks are desirable but not yet required.
+
+Goals
+-----
+1. Stabilize the fight scripts so the duel scene loads cleanly.
+2. Rebuild `FightScene.tscn` hierarchy to support the faux side-view layout.
+3. Implement the skew/tilt shader and background controller for props/ground.
+4. Preserve existing fight mechanics/UI while repositioning visuals.
+5. Provide hooks for future environment sampling without blocking the current implementation.
+
+Step-by-Step Plan
+-----------------
+1. Script Audit & Fixes
+   - Resolve `FightSceneController.gd` parse errors: remove problematic constant inferences, ensure `FightManager`/combat scripts preload safely, and replace tab indentation.
+   - Adjust `FightManager.gd` typing so Godot accepts the exports and state objects (e.g., annotate parameters as `RefCounted` or `Variant` where needed).
+   - Verify `PlayerCombat.gd` and `TurtleCombat.gd` expose `class_name` properly; ensure `FightSceneController` references them without type inference issues.
+   - Run Godot once to confirm the fight scene loads and the duel can start/end using the current layout.
+
+2. Scene Hierarchy Restructure
+   - Convert `FightScene` root from `CanvasLayer` to `Node2D` (or add a `Node2D` child under the layer) to host world-anchored visuals.
+   - Establish sub-nodes per doc: `Background` (Node2D with `Ground` ColorRect + `Props` Node2D), `Fighters` (Animated sprites), and `UI` (existing Control tree).
+   - Ensure z-index ordering: Background < Fighters < UI.
+
+3. Shader Integration
+   - Create `shaders/skew_tilt_2d.shader` with the provided uniforms; allow reuse on ground ColorRect and each prop instance.
+   - Combine the existing `tall_grass.gdshader` effect with the skew transform: either stack materials (ShaderMaterial with skew driving vertex stage, tall grass logic in fragment) or merge both into one shader so ground keeps its sway while tilting.
+   - Prepare a `ShaderMaterial` resource or runtime material assignment with exposed inspector parameters for quick tuning (skew factor, tilt, grass sway speed if exposed).
+
+4. Background Controller (`FightBackground.gd`)
+   - Attach to `Background` Node2D; export configuration (tile area size, prop counts, tree/rock scenes, skew parameters).
+   - On `_ready`, build a faux ground plane (ColorRect or MeshInstance2D) and apply the combined tall-grass + skew shader material.
+   - Scatter randomized tree/rock instances under `Props`, assigning duplicated shader materials so each can skew and optionally sway.
+   - Add gentle sway animation to props (e.g., shader uniform oscillation or small Tween-based rotation) to match the animated grass feel.
+   - Implement `configure_environment(sample: Dictionary)` to store optional data for future sampling; if absent, fall back to random scatter.
+
+5. Fighter Presentation
+   - Replace placeholder `DuelCharacterDisplay` nodes with `AnimatedSprite2D` instances using the existing player/turtle sprite directories.
+   - Align sprites to left/right fight positions and keep walk-in tweening from the controller.
+   - Ensure HP bars/labels track the new positions (update `_position_elements()` logic accordingly).
+
+6. UI Preservation
+   - Keep action buttons, guard status, and info labels intact; confirm signals after scene restructuring still connect correctly.
+   - Re-test hotkeys (1/2/3) once controller refactor is complete.
+
+7. Integration Hooks
+   - Add `configure_environment(sample)` method on the scene root that forwards to `FightBackground`.
+   - In `Main.gd`, prepare to pass a stub dictionary (or `null`) when instantiating the fight scene; leave TODO for future sampling logic.
+
+8. Testing & Tuning
+   - Launch Godot, trigger multiple turtle encounters, and verify: walk-in animation, animated sprites, background skew appearance, UI functionality.
+   - Adjust skew/tilt parameters for readability; ensure props don’t overlap fighters or UI.
+   - Confirm the duel flow still returns to the overworld and respawns defeated turtles correctly.
+
+Open Questions
+--------------
+None pending—ready to execute once approved.

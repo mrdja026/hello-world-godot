@@ -1,4 +1,4 @@
-extends Node2D
+﻿extends Node2D
 
 const GRID_SIZE := Vector2i(64, 64)
 const CELL_SIZE := 64
@@ -17,7 +17,7 @@ const TreeScene := preload("res://scenes/Tree.tscn")
 const TreeScript := preload("res://scripts/Tree.gd")
 const RockScene := preload("res://scenes/Rock.tscn")
 const TurtleScene := preload("res://scenes/Turtle.tscn")
-const DuelScene := preload("res://scenes/Duel.tscn")
+const FightScene := preload("res://scenes/FightScene.tscn")
 const TurtleScript := preload("res://scripts/Turtle.gd")
 const WorldEventAdapterClass = preload("res://scripts/util/WorldEventAdapter.gd")
 const WorldEventsClass = preload("res://scripts/events/WorldEvents.gd")
@@ -320,7 +320,6 @@ func _cell_symbol(cell: Vector2i) -> String:
             return DEBUG_SYMBOL_EMPTY
 
 func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
-    print("=== DEBUG SNAPSHOT:", tag, "===")
     print("Player cell:", player_cell)
     print("Occupancy entries:", occupancy.size())
     var tree_total := 0
@@ -468,7 +467,7 @@ func _start_duel(turtle: Node) -> void:
 func _run_duel_sequence() -> void:
     await _fade_overlay(1.0, 0.6)
     world_root.visible = false
-    current_duel = DuelScene.instantiate()
+    current_duel = FightScene.instantiate()
     add_child(current_duel)
     var duel_result := "victory"
     if current_duel and current_duel.has_method("start_duel"):
@@ -506,4 +505,5 @@ func _respawn_turtle_at(cell: Vector2i) -> void:
     if occupancy.has(cell):
         return
     spawn_turtle_at(cell, true)
+
 
