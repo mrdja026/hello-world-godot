@@ -1,18 +1,29 @@
 extends Node
 class_name WorldEventAdapter
 
-const WorldEventsClass := preload("res://scripts/events/WorldEvents.gd")
+const WorldEventsClass = preload("res://scripts/events/WorldEvents.gd")
 
 @export var event_bus_path: NodePath = ^"/root/WorldEvents"
 var event_bus
+var _retry_scheduled := false
 
 func _ready() -> void:
-	if not event_bus:
-		var target := get_node_or_null(event_bus_path)
-		if target and target is WorldEventsClass:
-			event_bus = target
-		else:
-			push_warning("WorldEventAdapter failed to resolve WorldEvents at %s" % event_bus_path)
+	_resolve_event_bus()
+
+func _resolve_event_bus() -> void:
+	if event_bus:
+		return
+	var target := get_node_or_null(event_bus_path)
+	if target and target is WorldEventsClass:
+		event_bus = target
+	else:
+		if not _retry_scheduled:
+			_retry_scheduled = true
+			call_deferred("_retry_resolve_event_bus")
+
+func _retry_resolve_event_bus() -> void:
+	_retry_scheduled = false
+	_resolve_event_bus()
 
 func publish_movement_completed(agent: Node, from_cell: Vector2i, to_cell: Vector2i, travel_mode: String) -> void:
 	if event_bus:

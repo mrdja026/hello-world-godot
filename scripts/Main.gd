@@ -19,8 +19,10 @@ const RockScene := preload("res://scenes/Rock.tscn")
 const TurtleScene := preload("res://scenes/Turtle.tscn")
 const DuelScene := preload("res://scenes/Duel.tscn")
 const TurtleScript := preload("res://scripts/Turtle.gd")
-const WorldEventAdapterClass := preload("res://scripts/util/WorldEventAdapter.gd")
-const WorldEventsClass := preload("res://scripts/events/WorldEvents.gd")
+const WorldEventAdapterClass = preload("res://scripts/util/WorldEventAdapter.gd")
+const WorldEventsClass = preload("res://scripts/events/WorldEvents.gd")
+const SpawnDirectorClass = preload("res://scripts/directors/SpawnDirector.gd")
+const DuelManagerClass = preload("res://scripts/directors/DuelManager.gd")
 
 const DEBUG_SYMBOL_EMPTY := "."
 const DEBUG_SYMBOL_PLAYER := "P"
@@ -42,9 +44,9 @@ var turtle_instances: Array = []
 var is_in_duel := false
 var current_duel: Node = null
 var pending_duel_cell: Vector2i = Vector2i.ZERO
-var successful_move_count := 0
-var debug_spawn_boost_attempts := 0
 var event_adapter
+var spawn_director: Node
+var duel_manager: Node
 
 func _ready() -> void:
     rng.randomize()
@@ -63,12 +65,29 @@ func _ready() -> void:
     if transition_overlay:
         transition_overlay.visible = false
         transition_overlay.modulate = Color(1, 1, 1, 0)
+    var world_events := get_node_or_null(^"/root/WorldEvents")
+    if world_events == null:
+        world_events = WorldEventsClass.new()
+        world_events.name = "WorldEvents"
+        get_tree().root.call_deferred("add_child", world_events)
+        await get_tree().process_frame
+        world_events = get_node_or_null(^"/root/WorldEvents")
     event_adapter = WorldEventAdapterClass.new()
     add_child(event_adapter)
-    if OS.is_debug_build():
-        var bus := get_node_or_null(^"/root/WorldEvents")
-        if bus and bus is WorldEventsClass:
-            bus.enable_debug_logging()
+    spawn_director = SpawnDirectorClass.new()
+    spawn_director.main_node = NodePath("..")
+    spawn_director.spawn_step_interval = TURTLE_SPAWN_STEP_INTERVAL
+    spawn_director.spawn_chance = TURTLE_SPAWN_CHANCE
+    spawn_director.min_spawn_distance = TURTLE_SPAWN_MIN_DISTANCE
+    spawn_director.max_attempts = TURTLE_SPAWN_MAX_ATTEMPTS
+    spawn_director.debug_boost_steps = TURTLE_DEBUG_BOOST_STEPS
+    spawn_director.debug_boost_chance = TURTLE_DEBUG_BOOST_CHANCE
+    add_child(spawn_director)
+    duel_manager = DuelManagerClass.new()
+    duel_manager.main_node = NodePath("..")
+    add_child(duel_manager)
+    if OS.is_debug_build() and world_events and world_events is WorldEventsClass:
+        world_events.enable_debug_logging()
     print("Main ready: generating initial world")
     _generate_world()
 
@@ -84,14 +103,6 @@ func _publish_movement_completed(agent: Node, from_cell: Vector2i, to_cell: Vect
     if event_adapter:
         event_adapter.publish_movement_completed(agent, from_cell, to_cell, travel_mode)
 
-func _publish_spawn_attempt(kind: String, origin: String, success: bool, cell: Vector2i) -> void:
-    if event_adapter:
-        event_adapter.publish_spawn_attempted(kind, origin, success, cell)
-
-func _publish_encounter_requested(player: Node, turtle: Node, distance: float) -> void:
-    if event_adapter:
-        event_adapter.publish_encounter_requested(player, turtle, distance)
-
 func _publish_encounter_resolved(result: String, turtle_cell: Vector2i) -> void:
     if event_adapter:
         event_adapter.publish_encounter_resolved(result, turtle_cell)
@@ -99,6 +110,26 @@ func _publish_encounter_resolved(result: String, turtle_cell: Vector2i) -> void:
 func _publish_movement_blocked(agent: Node, at_cell: Vector2i, attempted_dir: Vector2i, reason: String) -> void:
     if event_adapter:
         event_adapter.publish_movement_blocked(agent, at_cell, attempted_dir, reason)
+
+func get_player_instance() -> Player:
+    return player_instance
+
+func get_player_cell() -> Vector2i:
+    return player_cell
+
+func get_turtle_instances() -> Array:
+    return turtle_instances
+func is_cell_available(cell: Vector2i) -> bool:
+    return _in_bounds(cell) and not occupancy.has(cell)
+
+func random_empty_cell() -> Vector2i:
+    return _random_empty_cell()
+
+func is_duel_active() -> bool:
+    return is_in_duel
+
+func request_duel_with_turtle(turtle: Node) -> void:
+    _start_duel(turtle)
 
 func _ensure_input_actions() -> void:
     _ensure_action_key("move_up", Key.KEY_W)
@@ -134,8 +165,8 @@ func _generate_world() -> void:
     turtle_instances.clear()
     _clear_world()
     occupancy.clear()
-    successful_move_count = 0
-    debug_spawn_boost_attempts = 0
+    if spawn_director:
+        spawn_director.reset_state()
     print("World cleared")
     if grass_shader and grass_shader.has_method("configure"):
         grass_shader.call("configure", GRID_SIZE, CELL_SIZE)
@@ -202,9 +233,6 @@ func _move_player_to(cell: Vector2i, travel_type: String = Player.TRAVEL_STEP) -
     player_cell = cell
     occupancy[cell] = player_instance
     player_instance.set_grid_position(cell, CELL_SIZE, travel_type)
-    _check_for_duel()
-    if not is_in_duel:
-        _handle_post_move_spawn(travel_type)
 
 func _attempt_step(direction: Vector2i) -> void:
     if direction == Vector2i.ZERO:
@@ -259,8 +287,9 @@ func _input(event: InputEvent) -> void:
     if event.is_action_pressed("debug_dump"):
         _debug_dump_world("manual_debug_hotkey", true)
     elif event.is_action_pressed("debug_spawn_boost"):
-        debug_spawn_boost_attempts = TURTLE_DEBUG_BOOST_STEPS
-        print("Debug turtle spawn boost activated for", debug_spawn_boost_attempts, "spawn attempts.")
+        if spawn_director:
+            spawn_director.request_debug_boost()
+            print("Debug turtle spawn boost activated for", spawn_director.debug_boost_steps, "spawn attempts.")
 
 func _cell_descriptor(cell: Vector2i) -> String:
     if not occupancy.has(cell):
@@ -324,57 +353,7 @@ func _debug_dump_world(tag: String, include_full_grid: bool = false) -> void:
                 row += _cell_symbol(Vector2i(x, y))
             print(row)
 
-func _handle_post_move_spawn(travel_type: String) -> void:
-    if travel_type == Player.TRAVEL_TELEPORT:
-        return
-    successful_move_count += 1
-    if successful_move_count % TURTLE_SPAWN_STEP_INTERVAL != 0:
-        return
-    var spawn_chance: float = TURTLE_SPAWN_CHANCE
-    var using_debug_boost := false
-    if debug_spawn_boost_attempts > 0:
-        spawn_chance = TURTLE_DEBUG_BOOST_CHANCE
-        using_debug_boost = true
-    var should_spawn := rng.randf() <= spawn_chance
-    var chosen_cell := Vector2i(-1, -1)
-    var spawn_success := false
-    if not should_spawn:
-        if using_debug_boost:
-            debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
-        _publish_spawn_attempt("turtle", "player_move", false, chosen_cell)
-        return
-    var spawn_cell := _find_valid_turtle_spawn_cell()
-    chosen_cell = spawn_cell
-    if spawn_cell != Vector2i(-1, -1):
-        spawn_success = _spawn_turtle_at(spawn_cell, false)
-    if using_debug_boost:
-        debug_spawn_boost_attempts = max(debug_spawn_boost_attempts - 1, 0)
-    _publish_spawn_attempt("turtle", "player_move", spawn_success, chosen_cell)
-
-func _find_valid_turtle_spawn_cell() -> Vector2i:
-    if occupancy.size() >= GRID_SIZE.x * GRID_SIZE.y:
-        return Vector2i(-1, -1)
-    var attempts := 0
-    while attempts < TURTLE_SPAWN_MAX_ATTEMPTS:
-        attempts += 1
-        var cell := _random_empty_cell()
-        if _can_spawn_turtle_at(cell):
-            return cell
-    return Vector2i(-1, -1)
-
-func _can_spawn_turtle_at(cell: Vector2i) -> bool:
-    if player_cell.distance_to(cell) < TURTLE_SPAWN_MIN_DISTANCE:
-        return false
-    for turtle in turtle_instances:
-        if not is_instance_valid(turtle):
-            continue
-        if turtle.has_method("get_grid_position"):
-            var turtle_cell: Vector2i = turtle.call("get_grid_position")
-            if turtle_cell.distance_to(cell) < TURTLE_SPAWN_MIN_DISTANCE:
-                return false
-    return true
-
-func _spawn_turtle_at(cell: Vector2i, instant: bool) -> bool:
+func spawn_turtle_at(cell: Vector2i, instant: bool) -> bool:
     if not _in_bounds(cell):
         return false
     if occupancy.has(cell):
@@ -462,28 +441,13 @@ func _relocate_turtle(turtle: Turtle, from_cell: Vector2i, to_cell: Vector2i, ju
     occupancy.erase(from_cell)
     occupancy[to_cell] = turtle
     turtle.set_grid_position(to_cell, CELL_SIZE, false)
-    _check_for_duel()
 
 func _spawn_turtles(count: int) -> void:
     for i in range(count):
         if occupancy.size() >= GRID_SIZE.x * GRID_SIZE.y:
             return
         var cell := _random_empty_cell()
-        _spawn_turtle_at(cell, true)
-
-func _check_for_duel() -> void:
-    if is_in_duel:
-        return
-    for turtle in turtle_instances:
-        if not is_instance_valid(turtle):
-            continue
-        if turtle.has_method("get_grid_position"):
-            var cell: Vector2i = turtle.call("get_grid_position")
-            var distance := player_cell.distance_to(cell)
-            if distance <= 2.0:
-                _publish_encounter_requested(player_instance, turtle, distance)
-                _start_duel(turtle)
-                return
+        spawn_turtle_at(cell, true)
 
 func _start_duel(turtle: Node) -> void:
     if is_in_duel:
@@ -541,5 +505,5 @@ func _respawn_turtle_at(cell: Vector2i) -> void:
         return
     if occupancy.has(cell):
         return
-    _spawn_turtle_at(cell, true)
+    spawn_turtle_at(cell, true)
 
