@@ -469,6 +469,9 @@ func _run_duel_sequence() -> void:
     world_root.visible = false
     current_duel = FightScene.instantiate()
     add_child(current_duel)
+    if current_duel and current_duel.has_method("configure_environment"):
+        var sample := _collect_environment_sample(pending_duel_cell)
+        current_duel.call("configure_environment", sample)
     var duel_result := "victory"
     if current_duel and current_duel.has_method("start_duel"):
         await _fade_overlay(0.0, 0.6)
@@ -505,5 +508,8 @@ func _respawn_turtle_at(cell: Vector2i) -> void:
     if occupancy.has(cell):
         return
     spawn_turtle_at(cell, true)
+
+func _collect_environment_sample(center_cell: Vector2i) -> Dictionary:
+    return {}
 
 

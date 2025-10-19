@@ -62,3 +62,42 @@ Step-by-Step Plan
 Open Questions
 --------------
 None pending—ready to execute once approved.
+
+Horizon Presentation Enhancement (Pending Approval)
+---------------------------------------------------
+**Goal:** Rework the fight backdrop so it reads as a 45° horizon view: long grass covering the lower half of fighters, with parallax forest/hill layers generated at fight start.
+
+Planned Steps
+1. **Review Current Background (Analysis)**
+   - Inspect `FightBackground.gd` and scene tree to understand how the ground patch, prop scatter, and shader parameters are currently applied.
+   - Capture reference positions of the fighters to determine precise pixel height that should be occluded (≈50% of sprite height).
+
+2. **Define Layered Parallax Structure**
+   - Extend `FightScene.tscn` background branch with three layers under `Background` (e.g., `ForegroundGrass`, `MidForest`, `FarHills`), each as `CanvasItem`/`Node2D` with controllable `z_index` and `y` offset.
+   - Plan to drive subtle parallax by shifting `position` based on tween or shader (no runtime camera changes needed since scene is static).
+
+3. **Foreground Grass Occlusion**
+   - Replace or augment the existing ground plane with a `CanvasItem` mask (e.g., `Polygon2D` strip) that raises grass blades up to mid-torso of fighters.
+   - Update the skew shader/material so the lower region uses dense alpha and retains tall-grass sway, while the upper portion fades gradually to reveal the fighters.
+   - Expose inspector knobs for grass height factor and gradient falloff so tuning is easy.
+
+4. **Mid-Layer Forest Props (Procedural)**
+   - Reuse existing tree/rock PackedScenes but instantiate them flattened/stretched to mimic 45° silhouettes (e.g., scale Y, lower saturation).
+   - Randomize placement across `MidForest`, apply reduced sway (perhaps via shader parameter) and horizontal offsets to imply depth.
+
+5. **Far-Layer Hills & Sky Gradient**
+   - Generate simple hill silhouettes procedurally (e.g., using `Line2D` or polygon) with a smooth color gradient to suggest distance.
+   - Introduce a soft sky gradient (ColorRect + shader) behind hills, matching overworld palette.
+
+6. **Parallax Offsets**
+   - Add a lightweight script (either inside `FightBackground.gd` or a helper) to offset each layer slightly over time (slow oscillation) or based on fight events, giving the illusion of depth without camera movement.
+
+7. **Integration & Configuration**
+   - Update `FightBackground.gd` exports to include per-layer parameters (grass height %, parallax strength, color palettes).
+   - Adjust `_ready()` flow to generate all layers procedurally at duel start, respecting the “generate once per fight” requirement.
+
+8. **Validation**
+   - Launch a duel, confirm fighters are partially occluded yet readable, parallax layers render in order, and the horizon composition matches the 45° intent.
+   - Iterate on heights and color gradients for clarity; ensure UI remains unobstructed.
+
+Awaiting approval before implementing these changes.

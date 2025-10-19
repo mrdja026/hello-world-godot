@@ -14,11 +14,12 @@ const ACTION_HEAL := FightManagerScript.ACTION_HEAL
 @export var walk_duration: float = 0.8
 @export var pause_between_messages: float = 0.6
 @export var result_display_delay: float = 1.5
+@export var fight_manager_path: NodePath
+@export var player_sprite_path: NodePath
+@export var turtle_sprite_path: NodePath
 
 @onready var root: Control = $Root
 @onready var arena: Control = $Root/Arena
-@onready var octopus_display: Control = $Root/Arena/OctopusDisplay
-@onready var turtle_display: Control = $Root/Arena/TurtleDisplay
 @onready var octopus_health: HealthBar = $Root/Arena/OctopusHealthBar
 @onready var turtle_health: HealthBar = $Root/Arena/TurtleHealthBar
 @onready var octopus_hp_label: Label = $Root/Arena/OctopusHpLabel
@@ -30,6 +31,8 @@ const ACTION_HEAL := FightManagerScript.ACTION_HEAL
 @onready var guard_button: Button = $ActionBar/Margin/HBox/GuardButton
 @onready var guard_status_label: Label = $ActionBar/Margin/HBox/GuardStatusLabel
 @onready var heal_button: Button = $ActionBar/Margin/HBox/HealButton
+@onready var player_sprite: AnimatedSprite2D = _resolve_sprite(player_sprite_path)
+@onready var turtle_sprite: AnimatedSprite2D = _resolve_sprite(turtle_sprite_path)
 var fight_manager: Object = null
 
 var player_state: Object = null
@@ -44,11 +47,11 @@ var turtle_state: Object = null
 var _player_input_enabled: bool = false
 var _pending_actions: Dictionary = {}
 var _positioned: bool = false
-var _walk_target_octopus: Vector2 = Vector2.ZERO
+var _walk_target_player: Vector2 = Vector2.ZERO
 var _walk_target_turtle: Vector2 = Vector2.ZERO
-var _walk_target_octopus_health: Vector2 = Vector2.ZERO
+var _walk_target_player_health: Vector2 = Vector2.ZERO
 var _walk_target_turtle_health: Vector2 = Vector2.ZERO
-var _walk_target_octopus_hp_label: Vector2 = Vector2.ZERO
+var _walk_target_player_hp_label: Vector2 = Vector2.ZERO
 var _walk_target_turtle_hp_label: Vector2 = Vector2.ZERO
 
 func _ready() -> void:
@@ -61,7 +64,7 @@ func _ready() -> void:
     heal_button.pressed.connect(func() -> void:
         _handle_player_action(ACTION_HEAL)
     )
-    var manager_node := $FightManager
+    var manager_node := get_node_or_null(fight_manager_path) if not fight_manager_path.is_empty() else null
     if manager_node and manager_node.get_script() == FightManagerScript:
         fight_manager = manager_node
         fight_manager.state_changed.connect(_on_state_changed)
@@ -190,6 +193,19 @@ func _update_guard_status() -> void:
     else:
         guard_status_label.text = "Guard Ready"
 
+func _get_sprite_visual_size(sprite: AnimatedSprite2D) -> Vector2:
+    if sprite and sprite.sprite_frames and sprite.sprite_frames.get_frame_count(sprite.animation) > 0:
+        var texture: Texture2D = sprite.sprite_frames.get_frame_texture(sprite.animation, 0)
+        if texture:
+            return texture.get_size() * sprite.scale.abs()
+    return Vector2(160, 160)
+
+func _resolve_sprite(path: NodePath) -> AnimatedSprite2D:
+    if path.is_empty():
+        return null
+    var node := get_node_or_null(path)
+    return node as AnimatedSprite2D
+
 func _position_elements() -> void:
     if _positioned:
         return
@@ -197,21 +213,23 @@ func _position_elements() -> void:
     if arena_size == Vector2.ZERO:
         arena_size = get_viewport().get_visible_rect().size
     var ground_y: float = arena_size.y * 0.65
-    var octopus_size: Vector2 = octopus_display.shape_size
-    var turtle_size: Vector2 = turtle_display.shape_size
-    _walk_target_octopus = Vector2(arena_size.x * 0.2 - octopus_size.x * 0.5, ground_y - octopus_size.y)
+    var player_size: Vector2 = _get_sprite_visual_size(player_sprite)
+    var turtle_size: Vector2 = _get_sprite_visual_size(turtle_sprite)
+    _walk_target_player = Vector2(arena_size.x * 0.2 - player_size.x * 0.5, ground_y - player_size.y)
     _walk_target_turtle = Vector2(arena_size.x * 0.8 - turtle_size.x * 0.5, ground_y - turtle_size.y)
-    var octopus_start_pos: Vector2 = _walk_target_octopus + Vector2(-arena_size.x * 0.4, 0.0)
+    var player_start_pos: Vector2 = _walk_target_player + Vector2(-arena_size.x * 0.4, 0.0)
     var turtle_start_pos: Vector2 = _walk_target_turtle + Vector2(arena_size.x * 0.4, 0.0)
-    octopus_display.position = octopus_start_pos
-    turtle_display.position = turtle_start_pos
+    if player_sprite:
+        player_sprite.position = player_start_pos
+    if turtle_sprite:
+        turtle_sprite.position = turtle_start_pos
     octopus_health.size = octopus_health.custom_minimum_size
     turtle_health.size = turtle_health.custom_minimum_size
-    _walk_target_octopus_health = _walk_target_octopus + Vector2((octopus_size.x - octopus_health.size.x) * 0.5, -48.0)
+    _walk_target_player_health = _walk_target_player + Vector2((player_size.x - octopus_health.size.x) * 0.5, -48.0)
     _walk_target_turtle_health = _walk_target_turtle + Vector2((turtle_size.x - turtle_health.size.x) * 0.5, -48.0)
-    octopus_health.position = octopus_start_pos + Vector2((octopus_size.x - octopus_health.size.x) * 0.5, -48.0)
+    octopus_health.position = player_start_pos + Vector2((player_size.x - octopus_health.size.x) * 0.5, -48.0)
     turtle_health.position = turtle_start_pos + Vector2((turtle_size.x - turtle_health.size.x) * 0.5, -48.0)
-    _walk_target_octopus_hp_label = _walk_target_octopus_health + Vector2(0.0, -24.0)
+    _walk_target_player_hp_label = _walk_target_player_health + Vector2(0.0, -24.0)
     _walk_target_turtle_hp_label = _walk_target_turtle_health + Vector2(0.0, -24.0)
     octopus_hp_label.position = octopus_health.position + Vector2(0.0, -24.0)
     turtle_hp_label.position = turtle_health.position + Vector2(0.0, -24.0)
@@ -221,11 +239,13 @@ func _play_walk_in() -> void:
     info_label.text = "Combatants take their positions..."
     var tween: Tween = create_tween()
     tween.set_parallel(true)
-    tween.tween_property(octopus_display, "position", _walk_target_octopus, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-    tween.tween_property(turtle_display, "position", _walk_target_turtle, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-    tween.tween_property(octopus_health, "position", _walk_target_octopus_health, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+    if player_sprite:
+        tween.tween_property(player_sprite, "position", _walk_target_player, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+    if turtle_sprite:
+        tween.tween_property(turtle_sprite, "position", _walk_target_turtle, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+    tween.tween_property(octopus_health, "position", _walk_target_player_health, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
     tween.tween_property(turtle_health, "position", _walk_target_turtle_health, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-    tween.tween_property(octopus_hp_label, "position", _walk_target_octopus_hp_label, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+    tween.tween_property(octopus_hp_label, "position", _walk_target_player_hp_label, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
     tween.tween_property(turtle_hp_label, "position", _walk_target_turtle_hp_label, walk_duration).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
     await tween.finished
     info_label.text = "Octopus moves first."
@@ -245,8 +265,8 @@ func _play_player_phase(summary: Dictionary) -> void:
             else:
                 var damage: int = int(summary.get("turtle_damage", 0))
                 info_label.text = "Octopus hits for %d!" % damage
-                if damage > 0:
-                    await _shake_character(turtle_display, Vector2(-12, 0))
+                if damage > 0 and turtle_sprite:
+                    await _shake_character(turtle_sprite, Vector2(-12, 0))
         ACTION_GUARD:
             info_label.text = "Octopus braces for impact."
         ACTION_HEAL:
@@ -266,8 +286,8 @@ func _play_turtle_phase(summary: Dictionary) -> void:
             else:
                 var damage: int = int(summary.get("player_damage", 0))
                 info_label.text = "Turtle hits for %d!" % damage
-                if damage > 0:
-                    await _shake_character(octopus_display, Vector2(12, 0))
+                if damage > 0 and player_sprite:
+                    await _shake_character(player_sprite, Vector2(12, 0))
         ACTION_GUARD:
             info_label.text = "Turtle braces for impact."
         ACTION_HEAL:
@@ -278,7 +298,7 @@ func _play_turtle_phase(summary: Dictionary) -> void:
                 info_label.text = "Turtle is already at full health."
     _update_health_ui()
 
-func _shake_character(node: Control, offset: Vector2) -> void:
+func _shake_character(node: Node2D, offset: Vector2) -> void:
     var tween: Tween = create_tween()
     var origin: Vector2 = node.position
     tween.tween_property(node, "position", origin + offset, 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
